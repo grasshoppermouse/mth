@@ -14,6 +14,7 @@ execute:
 Libraries:
 
 ```{r}
+# New dim reduction to try: https://github.com/jacobgil/anchormap
 # Some tips from Sisk:
 # https://github.com/msisk1/MtH_NLP/blob/main/MtH_2026.qmd
 
@@ -32,6 +33,7 @@ library(udpipe)
 library(data.table)
 library(jsonlite)
 library(tinytable)
+library(patchwork)
 
 seed <- 3256L
 set.seed(seed)
@@ -40,8 +42,8 @@ source("functions.R")
 ```
 
 Stop words: comparing different approaches:
-  * Different stop word lists
-  * Parts of speech
+* Different stop word lists
+* Parts of speech
 
 Retain words from the stop word lists that are actually informative and add a few new stop words.
 
@@ -76,7 +78,9 @@ retain <- c(
   "infanticide",
   "gather",
   "equilibrium",
-  "information"
+  "information",
+  "research",
+  "home"
 )
 
 new_stop_words <- c(
@@ -84,6 +88,7 @@ new_stop_words <- c(
   "set",
   "call",
   "chapter",
+  "chapters",
   "volume"
 )
 
@@ -145,7 +150,7 @@ for (running_title in running_titles) {
   mth0 <- mth0[!str_detect(mth0, regex(rx, ignore_case = T))]
 }
 
-# Try to fix words hyphenated
+# Try to fix words that are hyphenated
 # at the end of lines. See functions.R
 mth <-
   str_flatten(mth0, " ") |>
@@ -175,22 +180,30 @@ mth <-
 mth_length <- str_count(mth) + 10
 
 # Tokenizer and lemmatizer using a model that retains hyphenated words
-ud_model <- udpipe_load_model(file = "english-gum-ud-2.5-191206.udpipe")
-out_udpipe <- udpipe(mth, ud_model)
+udpipe_model <- udpipe_load_model(file = "english-gum-ud-2.5-191206.udpipe")
+out_udpipe <- 
+  udpipe(mth, udpipe_model) |>
+  rename(word = token, pos = upos) |>
+  mutate(
+    word = str_to_lower(word),
+    word = str_remove_all(word, "[^[:alnum:]-]"), # retain hyphenated words
+    lemma = str_to_lower(lemma)
+  ) |>
+  dplyr::filter(word != "")
 ```
 
 Check if any common stop words are important and should be removed from the stopword list. There is a subtle complication: some stop words, like "better", are lemmatized into lemmas, like "good", that are not stop words.
 
 ```{r}
-# lemmas in stop words
+# MTH tokens (words) in stop words
 sort(
-  table(out_udpipe$lemma[str_to_lower(out_udpipe$lemma) %in% STOPWORDS$word]),
+  table(out_udpipe$word[out_udpipe$word %in% STOPWORDS$word]),
   decreasing = T
 )[1:150]
 
-# tokens (words) in stop words
+# MTH lemmas in stop words
 sort(
-  table(out_udpipe$token[str_to_lower(out_udpipe$token) %in% STOPWORDS$word]),
+  table(out_udpipe$lemma[out_udpipe$lemma %in% STOPWORDS$word]),
   decreasing = T
 )[1:150]
 ```
@@ -207,27 +220,30 @@ pos_stopwords <- c(
   "CCONJ", # conjunctions (and, but, because)
   "SCONJ",
   "AUX", # Auxiliary verbs (is, have, will)
-  "PART", # particles ('s, not, to)
-  "PUNCT", # Punctuation
-  "SYM", # Symbols
-  "NUM" # Numbers
+  "PART" # particles ('s, not, to)
+  # "PUNCT", # Punctuation
+  # "SYM", # Symbols
+  # "NUM" # Numbers
 )
 
 stopwords_udpipe <-
   out_udpipe |>
-  dplyr::filter(upos %in% pos_stopwords) |>
-  mutate(lemma = str_to_lower(lemma))
+  dplyr::filter(pos %in% pos_stopwords) |>
+  summarise(
+    N = n(),
+    .by = c(lemma)
+  )
 ```
 
-position-of-speech potential stop words missed by list-based stop words
+position-of-speech potential stop words missed by list-based stop words. Many of these are mistagged substantive words or OCR errors:
 
 ```{r}
-missed1 <-
-  stopwords_udpipe |>
+stopwords_udpipe |>
   dplyr::filter(
     lemma %in% setdiff(lemma, STOPWORDS$word)
-  )
-sort(table(missed1$lemma), decreasing = T)[1:150]
+  ) |>
+  arrange(lemma) |>
+  pluck("lemma")
 ```
 
 List stop words missed by position-of-speech potential stop words
@@ -236,7 +252,7 @@ List stop words missed by position-of-speech potential stop words
 missed2 <-
   out_udpipe |>
   dplyr::filter(
-    str_to_lower(lemma) %in% setdiff(STOPWORDS$word, stopwords_udpipe$lemma)
+    lemma %in% setdiff(STOPWORDS$word, stopwords_udpipe$lemma)
   )
 sort(table(missed2$lemma), decreasing = T)[1:150]
 ```
@@ -248,12 +264,6 @@ Remove stopwords using standard list (STOPWORDS), but matching with the original
 ```{r}
 lemmas_udpipe0 <-
   out_udpipe |>
-  rename(word = token, pos = upos) |>
-  mutate(
-    word = str_to_lower(word),
-    word = str_remove_all(word, "[^[:alnum:]-]"), #
-    lemma = str_to_lower(lemma)
-  ) |>
   anti_join(STOPWORDS, by = join_by(word == word))
 ```
 
@@ -282,10 +292,12 @@ lemmas_udpipe <-
 Lemmas from spaCy using the cleaned up text `mth`
 
 ```{python}
+# uv run python -m spacy download en_core_web_trf
+# uv add "torch==2.13.0" # Needed to avoid reticulate error
 import spacy
 
 spacy.util.fix_random_seed(r.seed)
-nlp = spacy.load("en_core_web_sm")
+nlp = spacy.load("en_core_web_sm")  #  en_core_web_trf # This was too slow
 nlp.max_length = r.mth_length
 doc = nlp(r.mth)
 ```
@@ -319,10 +331,11 @@ mth_words_udpipe <-
   arrange(desc(n))
 
 # See functions.R
+# Note use of a different stop word list
 lemmas_sisk <-
   sisk_lemmas(mth0) |>
   rename(lemma = word, word = word_orig) |>
-  anti_join(STOPWORDS, by = join_by(word == word))
+  anti_join(stop_words2, by = join_by(word == word))
 
 mth_words_sisk <-
   lemmas_sisk |>
@@ -331,7 +344,7 @@ mth_words_sisk <-
   arrange(desc(n))
 ```
 
-Identifying major discrepancies. "cent" is mostly from "per cent" in the raw text; I unified the spelling of "archaeology", etc.; "brown" is mostly references to Radcliffe-Brown. "cross" mostly appears in the hyphentated "cross-cultural" or "cross-cousin". The udpipe lemmatizer retains "hunter-gatherer" as a single lemma. The Sisk lemmatizer often maps "number" to "numb", and many words to "good". Other discrepancies were addressed by iterating parts of the pipeline many times and making corrections in the `clean_lemmas` function.
+Calculate SD and CV to identify word frequencies that differ.
 
 ```{r}
 mth_words_combined <-
@@ -346,45 +359,63 @@ mth_words_combined <-
   mutate(
     sd = sd(c(n_spacy, n_udpipe, n_sisk)),
     cv = sd / mean(c(n_spacy, n_udpipe, n_sisk))
-  )
-
-mth_words_discrepancies <-
-  mth_words_combined |>
-  dplyr::filter(
-    cv > 0.25,
-    n_spacy > 50 | n_udpipe > 50 | n_sisk > 50
-  )
-
-tt(arrange(mth_words_discrepancies, desc(cv)))
-```
-
-Compare frequencies of 200 most frequent words in spaCy and udpipe. Large discrepancies in hunter and gather are due, in part to the retention of the hyphenated "hunter-gatherer" in the udpipe version. Some of the biggest discrepancies were already addressed in the `clean_lemmas` function (see `functions.R`).
-
-```{r}
-d <-
-  mth_words_combined |>
-  dplyr::filter(!is.na(sd), cv > 0.25) |>
+  ) |>
   arrange(desc(n_udpipe))
-
-ggplot(d[1:200, ], aes(n_spacy, n_udpipe, label = lemma)) +
-  geom_point() +
-  geom_text_repel(max.overlaps = 50) +
-  geom_abline(slope = 1, intercept = 0) +
-  #   scale_x_log10() +
-  #   scale_y_log10() +
-  labs(x = "spaCy lemma count", y = "udpipe lemma count") +
-  coord_fixed()
 ```
 
-The Sisk lemmatizer maps "number" to "numb", and many more words to "good" than does the udpipe lemmatizer
+Counts of lemmas by three methods in a sortable, searchable table. Identify major discrepancies by sorting on sd or cv. "cent" is mostly from "per cent" in the raw text; I unified the spelling of "archaeology", etc.; "brown" is mostly references to Radcliffe-Brown. "cross" mostly appears in the hyphentated "cross-cultural" or "cross-cousin". The udpipe lemmatizer retains "hunter-gatherer" as a single lemma. The Sisk lemmatizer often maps "number" to "numb", and many words to "good". Other discrepancies (e.g., datum / data) were addressed by iterating parts of the pipeline many times and making corrections in the `clean_lemmas` function.
 
 ```{r}
-ggplot(d[1:200, ], aes(n_sisk, n_udpipe, label = lemma)) +
+tt(mth_words_combined) |>
+  theme_html(
+    engine = "tabulator",
+    tabulator_pagination = c(20, 50),
+    tabulator_search = "top"
+  )
+```
+
+Identify words in the spaCy and Sisk top 200 lists that are not in the udpipe top 200 list:
+
+```{r}
+# spaCy
+spacy_diff <- setdiff(
+  mth_words_spacy$lemma[1:200],
+  mth_words_udpipe$lemma[1:200]
+)
+mth_words_combined[mth_words_combined$lemma %in% spacy_diff, ]
+
+# Sisk
+sisk_diff <- setdiff(mth_words_sisk$lemma[1:200], mth_words_udpipe$lemma[1:200])
+mth_words_combined[mth_words_combined$lemma %in% sisk_diff, ]
+```
+
+Large discrepancies in hunter and gather are mostly due to the retention of the hyphenated "hunter-gatherer" in the udpipe lemmas.
+
+Visualize discrepancies:
+
+```{r}
+p1 <-
+  ggplot(
+    mth_words_combined[1:200, ],
+    aes(n_udpipe, n_spacy, label = lemma)
+  ) +
   geom_point() +
   geom_text_repel(max.overlaps = 50) +
   geom_abline(slope = 1, intercept = 0) +
-  labs(x = "Sisk lemma count", y = "udpipe lemma count") +
+  labs(x = "udpipe lemma count", y = "spaCy lemma count") +
   coord_fixed()
+p1
+p2 <-
+  ggplot(
+    mth_words_combined[1:200, ],
+    aes(n_udpipe, n_sisk, label = lemma)
+  ) +
+  geom_point() +
+  geom_text_repel(max.overlaps = 50) +
+  geom_abline(slope = 1, intercept = 0) +
+  labs(x = "udpipe lemma count", y = "Sisk lemma count") +
+  coord_fixed()
+p2
 ```
 
 Top bigrams
@@ -515,12 +546,18 @@ plot_vectors(mth200, fn, colorize = F)
 
 ![](`{r} fn`)
 
-text2vec using udpipe sentences as the documents:
+text2vec using udpipe sentences as the documents. Some sentences are not actually sentences because the text was mangled by OCR of pages with figures or tables on them. Need to remove those false sentences first.
 
 ```{r}
+# Bad sentences
+# Currently not removing this bad section because there are many others.
+# bad_start <- which(str_detect(lemmas_udpipe$sentence, "A PLATO "))[1]
+# bad_end <- which(str_detect(lemmas_udpipe$sentence, "Figure . what"))[1] - 1
+
 # text2vec word embeddings (GlobalVectors)
 mth_udpipe <-
   lemmas_udpipe |>
+  # slice(-c(bad_start:bad_end)) |>
   summarise(
     sentence = str_flatten(lemma, " "),
     .by = sentence_id

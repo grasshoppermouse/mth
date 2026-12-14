@@ -18,104 +18,6 @@ dehyphenate <- function(chr_vec) {
   return(chr_vec)
 }
 
-# Split paragraphs
-# Very preliminary code
-split_paragraphs <- function(raw_text) {
-  # Collapse the entire text into a single string to clean up line wraps
-  combined_text <- str_flatten(raw_text, collapse = "\n")
-
-  # Clean up formatting artifacts:
-  # Replace single line breaks that happen mid-sentence with spaces,
-  # but preserve double (or more) line breaks as paragraph separators.
-  # Alternatively, split directly on 2 or more newlines:
-  paragraphs <- unlist(str_split(combined_text, "\n\\s*\n"))
-
-  # 4. Post-processing: Trim whitespace and remove empty strings or page headers
-  paragraphs <- str_squish(paragraphs)
-  paragraphs <- paragraphs[paragraphs != ""]
-  return(paragraphs)
-}
-
-
-# Run-on functions have too many false positives
-# Identify run-ons
-id_runon_word <- function(word) {
-  if (hunspell_check(word)) {
-    return(F)
-  }
-
-  word <- tolower(trimws(word))
-  n <- nchar(word)
-
-  # A word must be at least 2 characters to split into two parts
-  if (n < 2) {
-    return(F)
-  }
-
-  # Generate all possible split positions
-  splits <- seq_len(n - 1)
-
-  # Create pairs of prefixes and suffixes
-  prefixes <- substring(word, 1, splits)
-  suffixes <- substring(word, splits + 1, n)
-
-  # Check if both parts are valid English words
-  # (hunspell_check returns TRUE for valid dictionary words)
-  valid_prefix <- hunspell_check(prefixes)
-  valid_suffix <- hunspell_check(suffixes)
-
-  # Find indices where BOTH parts are valid words
-  valid_indices <- which(valid_prefix & valid_suffix)
-
-  if (length(valid_indices) > 0) {
-    # Combine the valid parts with a space
-    # (Returns all valid combinations if there are multiple matches)
-    return(T)
-  } else {
-    # Return original if no valid split is found
-    return(F)
-  }
-}
-
-# Fix run-ons
-split_runon_word <- function(word) {
-  if (hunspell_check(word)) {
-    return(word)
-  }
-
-  word <- tolower(trimws(word))
-  n <- nchar(word)
-
-  # A word must be at least 2 characters to split into two parts
-  if (n < 2) {
-    return(word)
-  }
-
-  # Generate all possible split positions
-  splits <- seq_len(n - 1)
-
-  # Create pairs of prefixes and suffixes
-  prefixes <- substring(word, 1, splits)
-  suffixes <- substring(word, splits + 1, n)
-
-  # Check if both parts are valid English words
-  # (hunspell_check returns TRUE for valid dictionary words)
-  valid_prefix <- hunspell_check(prefixes)
-  valid_suffix <- hunspell_check(suffixes)
-
-  # Find indices where BOTH parts are valid words
-  valid_indices <- which(valid_prefix & valid_suffix)
-
-  if (length(valid_indices) > 0) {
-    # Combine the valid parts with a space
-    # (Returns all valid combinations if there are multiple matches)
-    return(paste(prefixes[valid_indices], suffixes[valid_indices], sep = " "))
-  } else {
-    # Return original if no valid split is found
-    return(word)
-  }
-}
-
 # Function to clean lemmas
 # Manual fixes based on discrepancies among lemmatizers
 # and some odd position-of-speech annotations
@@ -126,6 +28,10 @@ clean_lemmas <- function(lemmas) {
       lemma = case_when(
         str_to_lower(word) == "gathering" ~ "gather",
         lemma == "men" ~ "man",
+        lemma == "males" ~ "male",
+        lemma == "all-male" ~ "male",
+        lemma == "women" ~ "woman",
+        lemma == "per-women" ~ "woman", # This section of the text (lines 17270-17484) is mangled
         lemma == "wive" ~ "wife",
         lemma == "co-wive" ~ "wife",
         lemma == "hunting" ~ "hunt",
@@ -242,29 +148,4 @@ sisk_lemmas <- function(mth_unmodified) {
     filter(!str_detect(word, "[0-9]")) # remove numeric tokens after lemmatizing to avoid e.g."tenth" becoming "10"
 
   return(bag_of_words)
-}
-
-# Run BEFORE pack_elliptical_cloud() using original (x, y)
-assign_cvd_safe_2d <- function(df) {
-  nx <- as.numeric(scale(df$x))
-  ny <- as.numeric(scale(df$y))
-
-  # Map vertical axis (ny) to a CVD-safe perceptually uniform palette (Cividis or Plasma)
-  # Capping end = 0.85 prevents pale yellow text from disappearing on white
-  t_y <- pmin(pmax((ny + 2) / 4, 0), 1)
-  base_cols <- viridisLite::plasma(256, begin = 0.05, end = 0.82)
-  idx <- pmax(1, round(t_y * 255) + 1)
-
-  # Modulate brightness slightly along the horizontal axis (nx) to separate left vs. right
-  t_x <- pmin(pmax((nx + 2) / 4, 0), 1)
-  rgb_mat <- grDevices::col2rgb(base_cols[idx]) / 255
-  # Gently darken left side (0.72x) vs right side (1.0x) while keeping contrast high
-  shade <- 0.72 + 0.28 * t_x
-
-  df$color <- grDevices::rgb(
-    rgb_mat[1, ] * shade,
-    rgb_mat[2, ] * shade,
-    rgb_mat[3, ] * shade
-  )
-  df
 }

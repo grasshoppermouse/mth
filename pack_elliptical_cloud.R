@@ -1,3 +1,29 @@
+# Run using original (x, y)
+# Decided not to use
+assign_cvd_safe_2d <- function(df) {
+  nx <- as.numeric(scale(df$x))
+  ny <- as.numeric(scale(df$y))
+
+  # Map vertical axis (ny) to a CVD-safe perceptually uniform palette (Cividis or Plasma)
+  # Capping end = 0.85 prevents pale yellow text from disappearing on white
+  t_y <- pmin(pmax((ny + 2) / 4, 0), 1)
+  base_cols <- viridisLite::plasma(256, begin = 0.05, end = 0.82)
+  idx <- pmax(1, round(t_y * 255) + 1)
+
+  # Modulate brightness slightly along the horizontal axis (nx) to separate left vs. right
+  t_x <- pmin(pmax((nx + 2) / 4, 0), 1)
+  rgb_mat <- grDevices::col2rgb(base_cols[idx]) / 255
+  # Gently darken left side (0.72x) vs right side (1.0x) while keeping contrast high
+  shade <- 0.72 + 0.28 * t_x
+
+  df$color <- grDevices::rgb(
+    rgb_mat[1, ] * shade,
+    rgb_mat[2, ] * shade,
+    rgb_mat[3, ] * shade
+  )
+  df
+}
+
 pack_elliptical_cloud <- function(
   df,
   width_mm = 220,
